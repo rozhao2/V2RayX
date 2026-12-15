@@ -1,10 +1,18 @@
-isbeta=$(git describe --abbrev=0 --tags | grep beta)
-if [[ "$isbeta" != "" ]] 
-then 
-    xcodebuild -project V2RayX.xcodeproj -target V2RayX -configuration Debug -s
-    cd build/Debug/
-else
-    cd build/Release/
-fi
-zip -r V2RayX.app.zip V2RayX.app
+#!/bin/bash
+set -euo pipefail
+
+CONFIG="${1:-Release}"
+BUILD_DIR="${BUILD_DIR:-build}"
+
+xcodebuild \
+    -project V2RayX.xcodeproj \
+    -scheme V2RayX \
+    -configuration "$CONFIG" \
+    -arch arm64 \
+    CONFIGURATION_BUILD_DIR="$(pwd)/${BUILD_DIR}/${CONFIG}" \
+    build
+
+cd "${BUILD_DIR}/${CONFIG}"
+zip -r -y V2RayX-arm64.app.zip V2RayX.app
 cd ../..
+echo "Created ${BUILD_DIR}/${CONFIG}/V2RayX-arm64.app.zip"
