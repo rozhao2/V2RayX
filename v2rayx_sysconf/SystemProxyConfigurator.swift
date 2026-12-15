@@ -6,8 +6,8 @@ enum ProxyConfigurationError: LocalizedError {
     case invalidArguments(String)
     case authorizationFailed(OSStatus)
     case preferencesUnavailable
-    case lockFailed
-    case commitFailed
+    case lockFailed(String)
+    case commitFailed(String)
     case backupReadFailed(String)
     case backupWriteFailed(String)
 
@@ -16,8 +16,8 @@ enum ProxyConfigurationError: LocalizedError {
         case .invalidArguments(let detail): return "Invalid arguments: \(detail)"
         case .authorizationFailed(let status): return "Authorization failed (OSStatus \(status))"
         case .preferencesUnavailable: return "Failed to open SystemConfiguration preferences"
-        case .lockFailed: return "Failed to lock SystemConfiguration preferences"
-        case .commitFailed: return "Failed to commit or apply SystemConfiguration preferences"
+        case .lockFailed(let detail): return "Failed to lock SystemConfiguration preferences (\(detail))"
+        case .commitFailed(let detail): return "Failed to commit or apply SystemConfiguration preferences (\(detail))"
         case .backupReadFailed(let path): return "Failed to read proxy backup at \(path)"
         case .backupWriteFailed(let path): return "Failed to write proxy backup to \(path)"
         }
@@ -64,6 +64,22 @@ struct SystemProxyConfigurator: Sendable {
     }
 
     static func execute(_ action: ProxyAction) throws {
+        // Reading network services for backup does not require admin authorization.
+        if case .save(let path) = action {
+            guard let readPrefs = SCPreferencesCreate(nil, "V2RayX" as CFString, nil),
+                  let rawServices = SCPreferencesGetValue(readPrefs, kSCPrefNetworkServices) as? [String: [String: Any]] else {
+                throw ProxyConfigurationError.preferencesUnavailable
+            }
+            let url = try validateBackupPath(path)
+            let parent = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            let nsDict = rawServices as NSDictionary
+            guard nsDict.write(to: url, atomically: true) else {
+                throw ProxyConfigurationError.backupWriteFailed(url.path)
+            }
+            return
+        }
+
         var authRef: AuthorizationRef?
         let prefs: SCPreferences
 
@@ -73,8 +89,15 @@ struct SystemProxyConfigurator: Sendable {
             }
             prefs = created
         } else {
+            let rightName = "system.services.systemconfiguration.network"
             let flags: AuthorizationFlags = [.extendRights, .interactionAllowed, .preAuthorize]
-            let status = AuthorizationCreate(nil, nil, flags, &authRef)
+            let status: OSStatus = rightName.withCString { cName in
+                var item = AuthorizationItem(name: cName, valueLength: 0, value: nil, flags: 0)
+                return withUnsafeMutablePointer(to: &item) { itemPtr in
+                    var rights = AuthorizationRights(count: 1, items: itemPtr)
+                    return AuthorizationCreate(&rights, nil, flags, &authRef)
+                }
+            }
             guard status == errAuthorizationSuccess, let validAuth = authRef else {
                 throw ProxyConfigurationError.authorizationFailed(status)
             }
@@ -93,17 +116,6 @@ struct SystemProxyConfigurator: Sendable {
 
         guard let rawServices = SCPreferencesGetValue(prefs, kSCPrefNetworkServices) as? [String: [String: Any]] else {
             throw ProxyConfigurationError.preferencesUnavailable
-        }
-
-        if case .save(let path) = action {
-            let url = try validateBackupPath(path)
-            let parent = url.deletingLastPathComponent()
-            try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-            let nsDict = rawServices as NSDictionary
-            guard nsDict.write(to: url, atomically: true) else {
-                throw ProxyConfigurationError.backupWriteFailed(url.path)
-            }
-            return
         }
 
         var originalServices: [String: [String: Any]]?
@@ -134,7 +146,7 @@ struct SystemProxyConfigurator: Sendable {
         }
 
         guard SCPreferencesLock(prefs, true) else {
-            throw ProxyConfigurationError.lockFailed
+            throw ProxyConfigurationError.lockFailed(String(cString: SCErrorString(SCError())))
         }
         defer {
             SCPreferencesUnlock(prefs)
@@ -185,7 +197,7 @@ struct SystemProxyConfigurator: Sendable {
         }
 
         guard SCPreferencesCommitChanges(prefs), SCPreferencesApplyChanges(prefs) else {
-            throw ProxyConfigurationError.commitFailed
+            throw ProxyConfigurationError.commitFailed(String(cString: SCErrorString(SCError())))
         }
         SCPreferencesSynchronize(prefs)
     }

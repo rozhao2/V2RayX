@@ -97,7 +97,7 @@ struct V2RayXCoreTests {
 
     @Test("v2fly/v2ray-core v5 CLI arguments use subcommands and no v2ctl")
     func testV2RayV5CLIArguments() {
-        #expect(V2RayCoreManager.runStdinArguments() == ["run", "-c", "stdin:", "-format", "jsonv4"])
+        #expect(V2RayCoreManager.runStdinArguments() == ["run", "-c", "/dev/stdin", "-format", "json"])
         #expect(V2RayCoreManager.versionArguments() == ["version"])
         #expect(V2RayCoreManager.testConfigArguments(path: "/tmp/c.json") == ["test", "-c", "/tmp/c.json"])
     }
@@ -235,5 +235,74 @@ struct V2RayXCoreTests {
         let ports = V2RayConfigGenerator.extractInboundPorts(fromCustomConfigData: data)
         #expect(ports.socksPort == 10808)
         #expect(ports.httpPort == 10809)
+    }
+
+    @Test("Imports mKCP streamSettings (including header type and seed) from JSON and preserves them on generation")
+    func testKCPJSONImportAndRoundTrip() throws {
+        let rawJSON: [String: Any] = [
+            "outbounds": [
+                [
+                    "tag": "hk-kcp",
+                    "protocol": "vmess",
+                    "settings": [
+                        "vnext": [
+                            [
+                                "address": "hk.example.com",
+                                "port": 10443,
+                                "users": [
+                                    [
+                                        "id": "11111111-2222-3333-4444-555555555555",
+                                        "alterId": 0,
+                                        "security": "auto"
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ],
+                    "streamSettings": [
+                        "network": "kcp",
+                        "security": "none",
+                        "kcpSettings": [
+                            "mtu": 1300,
+                            "tti": 30,
+                            "uplinkCapacity": 12,
+                            "downlinkCapacity": 50,
+                            "congestion": true,
+                            "readBufferSize": 2,
+                            "writeBufferSize": 2,
+                            "seed": "my-kcp-seed",
+                            "header": ["type": "wechat-video"]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: rawJSON)
+        let imported = ConfigImporter.importFromJSONData(data)
+        let profile = try #require(imported.profiles.first)
+        #expect(profile.network == .kcp)
+        #expect(profile.kcpSettings.mtu == 1300)
+        #expect(profile.kcpSettings.tti == 30)
+        #expect(profile.kcpSettings.uplinkCapacity == 12)
+        #expect(profile.kcpSettings.downlinkCapacity == 50)
+        #expect(profile.kcpSettings.congestion == true)
+        #expect(profile.kcpSettings.headerType == "wechat-video")
+        #expect(profile.kcpSettings.seed == "my-kcp-seed")
+
+        let outbound = try V2RayConfigGenerator.makeOutboundObject(from: profile)
+        let stream = try #require(outbound["streamSettings"] as? [String: Any])
+        let kcp = try #require(stream["kcpSettings"] as? [String: Any])
+        let header = try #require(kcp["header"] as? [String: Any])
+        #expect(header["type"] as? String == "wechat-video")
+        #expect(kcp["seed"] as? String == "my-kcp-seed")
+        #expect(kcp["mtu"] as? Int == 1300)
+    }
+
+    @Test("Sanitizes startup slogan lines from v2ray core output")
+    func testSanitizeCoreOutput() {
+        let sample = "V2Ray 5.30.0 (go1.25.1 darwin/arm64)\nA unified platform for anti-censorship.\n2026/12/15 [Warning] V2Ray 5.30.0 started\n"
+        let cleaned = V2RayCoreManager.sanitizeCoreOutput(sample)
+        #expect(!cleaned.lowercased().contains("anti-censorship"))
+        #expect(cleaned.contains("V2Ray 5.30.0 started"))
     }
 }

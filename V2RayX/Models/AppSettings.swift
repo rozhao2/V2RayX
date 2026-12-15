@@ -109,6 +109,7 @@ public struct KCPSettings: Codable, Equatable, Sendable {
     public var readBufferSize: Int = 1
     public var writeBufferSize: Int = 1
     public var headerType: String = "none"
+    public var seed: String = ""
 
     public static let headerTypes = ["none", "srtp", "utp", "wechat-video", "dtls", "wireguard"]
 
@@ -120,7 +121,8 @@ public struct KCPSettings: Codable, Equatable, Sendable {
         congestion: Bool = false,
         readBufferSize: Int = 1,
         writeBufferSize: Int = 1,
-        headerType: String = "none"
+        headerType: String = "none",
+        seed: String = ""
     ) {
         self.mtu = mtu
         self.tti = tti
@@ -130,6 +132,20 @@ public struct KCPSettings: Codable, Equatable, Sendable {
         self.readBufferSize = readBufferSize
         self.writeBufferSize = writeBufferSize
         self.headerType = headerType
+        self.seed = seed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.mtu = try c.decodeIfPresent(Int.self, forKey: .mtu) ?? 1350
+        self.tti = try c.decodeIfPresent(Int.self, forKey: .tti) ?? 20
+        self.uplinkCapacity = try c.decodeIfPresent(Int.self, forKey: .uplinkCapacity) ?? 5
+        self.downlinkCapacity = try c.decodeIfPresent(Int.self, forKey: .downlinkCapacity) ?? 20
+        self.congestion = try c.decodeIfPresent(Bool.self, forKey: .congestion) ?? false
+        self.readBufferSize = try c.decodeIfPresent(Int.self, forKey: .readBufferSize) ?? 1
+        self.writeBufferSize = try c.decodeIfPresent(Int.self, forKey: .writeBufferSize) ?? 1
+        self.headerType = try c.decodeIfPresent(String.self, forKey: .headerType) ?? "none"
+        self.seed = try c.decodeIfPresent(String.self, forKey: .seed) ?? ""
     }
 }
 

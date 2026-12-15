@@ -575,6 +575,30 @@ public struct ConfigImporter: Sendable {
                let headerStr = makeJSONString(header, pretty: true) {
                 profile.tcpHeaderJSON = headerStr
             }
+            if let kcp = stream["kcpSettings"] as? [String: Any] {
+                if let mtu = kcp["mtu"] as? Int { profile.kcpSettings.mtu = mtu }
+                if let tti = kcp["tti"] as? Int { profile.kcpSettings.tti = tti }
+                if let uc = kcp["uplinkCapacity"] as? Int { profile.kcpSettings.uplinkCapacity = uc }
+                if let dc = kcp["downlinkCapacity"] as? Int { profile.kcpSettings.downlinkCapacity = dc }
+                if let cong = kcp["congestion"] as? Bool { profile.kcpSettings.congestion = cong }
+                if let rb = kcp["readBufferSize"] as? Int { profile.kcpSettings.readBufferSize = rb }
+                if let wb = kcp["writeBufferSize"] as? Int { profile.kcpSettings.writeBufferSize = wb }
+                if let header = kcp["header"] as? [String: Any],
+                   let headerType = header["type"] as? String {
+                    profile.kcpSettings.headerType = headerType
+                }
+                if let seed = kcp["seed"] as? String {
+                    profile.kcpSettings.seed = seed
+                }
+            }
+            if let quic = stream["quicSettings"] as? [String: Any] {
+                if let sec = quic["security"] as? String { profile.quicSettings.security = sec }
+                if let key = quic["key"] as? String { profile.quicSettings.key = key }
+                if let header = quic["header"] as? [String: Any],
+                   let headerType = header["type"] as? String {
+                    profile.quicSettings.headerType = headerType
+                }
+            }
             if let sockopt = stream["sockopt"] as? [String: Any] {
                 profile.tcpFastOpen = (sockopt["tcpFastOpen"] as? Bool) ?? false
             }

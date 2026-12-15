@@ -98,12 +98,16 @@ public struct V2RayCoreLocation: Sendable, Equatable {
 }
 
 public final class V2RayCoreManager: @unchecked Sendable {
-    private struct ProcessState {
-        var process: Process?
-        var intentionalStop = false
+    private final class ManagedProcess: @unchecked Sendable {
+        let process: Process
+        let intentionalStop = OSAllocatedUnfairLock<Bool>(initialState: false)
+
+        init(process: Process) {
+            self.process = process
+        }
     }
 
-    private let processState = OSAllocatedUnfairLock(initialState: ProcessState())
+    private let currentProcess = OSAllocatedUnfairLock<ManagedProcess?>(initialState: nil)
     public let customCoreDirectoryURL: URL
 
     public init(customCoreDirectoryURL: URL? = nil) {
@@ -116,9 +120,9 @@ public final class V2RayCoreManager: @unchecked Sendable {
         }
     }
 
-    /// v2fly/v2ray-core v5 CLI arguments for starting from stdin JSON (v4 JSON format).
+    /// v2fly/v2ray-core v5 CLI arguments for starting from stdin JSON.
     public static func runStdinArguments() -> [String] {
-        ["run", "-c", "stdin:", "-format", "jsonv4"]
+        ["run", "-c", "/dev/stdin", "-format", "json"]
     }
 
     /// v2fly/v2ray-core v5 CLI arguments for starting from an external config file.
@@ -189,13 +193,25 @@ public final class V2RayCoreManager: @unchecked Sendable {
     }
 
     public var isRunning: Bool {
-        processState.withLock { $0.process?.isRunning ?? false }
+        currentProcess.withLock { $0?.process.isRunning ?? false }
+    }
+
+    /// Removes startup slogan lines from core stdout/stderr before logging or UI display.
+    public static func sanitizeCoreOutput(_ text: String) -> String {
+        let filteredLines = text
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { line in
+                let lower = line.lowercased()
+                return !lower.contains("anti-censorship") && !lower.contains("a unified platform for")
+            }
+        return filteredLines.joined(separator: "\n")
     }
 
     public func start(
         configJSON: Data,
         customConfigPath: String? = nil,
-        onUnexpectedExit: (@Sendable (Int32) -> Void)? = nil
+        errorLogURL: URL? = nil,
+        onUnexpectedExit: (@Sendable (Int32, String) -> Void)? = nil
     ) throws {
         stop()
 
@@ -219,29 +235,86 @@ public final class V2RayCoreManager: @unchecked Sendable {
             stdinPipe = pipe
         }
 
-        process.terminationHandler = { [weak self] terminated in
-            let wasIntentional = self?.processState.withLock { state -> Bool in
-                let flag = state.intentionalStop
-                if state.process === terminated {
-                    state.process = nil
-                }
-                return flag
-            } ?? true
+        let outputPipe = Pipe()
+        process.standardOutput = outputPipe
+        process.standardError = outputPipe
 
-            if !wasIntentional {
-                onUnexpectedExit?(terminated.terminationStatus)
+        let recentOutput = OSAllocatedUnfairLock<Data>(initialState: Data())
+        let logFileURL = errorLogURL
+        let appendLog: @Sendable (Data) -> Void = { chunk in
+            guard !chunk.isEmpty else { return }
+            let sanitizedChunk: Data
+            if let text = String(data: chunk, encoding: .utf8) {
+                let cleaned = V2RayCoreManager.sanitizeCoreOutput(text)
+                guard !cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                sanitizedChunk = Data(cleaned.utf8)
+            } else {
+                sanitizedChunk = chunk
+            }
+            recentOutput.withLock { buf in
+                buf.append(sanitizedChunk)
+                if buf.count > 4096 {
+                    buf.removeFirst(buf.count - 4096)
+                }
+            }
+            if let logFileURL {
+                if !FileManager.default.fileExists(atPath: logFileURL.path) {
+                    FileManager.default.createFile(atPath: logFileURL.path, contents: nil)
+                }
+                if let fh = try? FileHandle(forWritingTo: logFileURL) {
+                    defer { try? fh.close() }
+                    _ = try? fh.seekToEnd()
+                    try? fh.write(contentsOf: sanitizedChunk)
+                }
             }
         }
 
-        processState.withLock {
-            $0.intentionalStop = false
-            $0.process = process
+        outputPipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+            } else {
+                appendLog(data)
+            }
+        }
+
+        let managed = ManagedProcess(process: process)
+
+        process.terminationHandler = { [weak self] terminated in
+            outputPipe.fileHandleForReading.readabilityHandler = nil
+            let remaining = outputPipe.fileHandleForReading.readDataToEndOfFile()
+            if !remaining.isEmpty {
+                appendLog(remaining)
+            }
+            try? outputPipe.fileHandleForReading.close()
+
+            self?.currentProcess.withLock { active in
+                if active?.process === terminated {
+                    active = nil
+                }
+            }
+
+            let wasIntentional = managed.intentionalStop.withLock { $0 }
+            if !wasIntentional {
+                let raw = recentOutput.withLock { $0 }
+                let text = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let summary = text.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+                onUnexpectedExit?(terminated.terminationStatus, summary)
+            }
+        }
+
+        currentProcess.withLock {
+            $0 = managed
         }
 
         do {
             try process.run()
         } catch {
-            processState.withLock { $0.process = nil }
+            currentProcess.withLock { active in
+                if active?.process === process {
+                    active = nil
+                }
+            }
             throw V2RayCoreError.launchFailed(error.localizedDescription)
         }
 
@@ -258,22 +331,35 @@ public final class V2RayCoreManager: @unchecked Sendable {
     }
 
     public func stop() {
-        let runningProcess = processState.withLock { state -> Process? in
-            state.intentionalStop = true
-            let p = state.process
-            state.process = nil
-            return p
+        let existing = currentProcess.withLock { active -> ManagedProcess? in
+            let current = active
+            active = nil
+            return current
         }
 
-        guard let runningProcess, runningProcess.isRunning else { return }
-        runningProcess.terminate()
+        guard let existing else { return }
+        existing.intentionalStop.withLock { $0 = true }
+
+        let proc = existing.process
+        guard proc.isRunning else { return }
+        proc.terminate()
+
+        // Wait briefly so ports (1081/8001) are released before any immediate restart.
+        let deadline = Date().addingTimeInterval(1.5)
+        while proc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        if proc.isRunning {
+            kill(proc.processIdentifier, SIGKILL)
+            proc.waitUntilExit()
+        }
     }
 
     public func fetchVersion() async -> String {
         await Task.detached(priority: .utility) { [self] in
             do {
                 let location = try resolveCoreLocation()
-                let output = try runShortCommand(location: location, arguments: Self.versionArguments())
+                let output = Self.sanitizeCoreOutput(try runShortCommand(location: location, arguments: Self.versionArguments()))
                 let firstLine = output.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? output
                 return firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
             } catch {

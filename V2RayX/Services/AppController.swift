@@ -146,7 +146,11 @@ public final class AppController {
         settings.proxyMode = newMode
         saveSettings()
         Task {
-            await applyState(previousEnabled: settings.proxyEnabled, previousMode: previousMode)
+            await applyState(
+                previousEnabled: settings.proxyEnabled,
+                previousMode: previousMode,
+                restartCoreIfRunning: false
+            )
         }
     }
 
@@ -218,7 +222,11 @@ public final class AppController {
         }
     }
 
-    public func applyState(previousEnabled: Bool, previousMode: ProxyMode) async {
+    public func applyState(
+        previousEnabled: Bool,
+        previousMode: ProxyMode,
+        restartCoreIfRunning: Bool = true
+    ) async {
         lastError = nil
 
         let hasAnyServer = !allOutbounds.isEmpty || !settings.customConfigPaths.isEmpty
@@ -247,7 +255,11 @@ public final class AppController {
         }
 
         if settings.proxyEnabled {
-            await reloadCoreAndProxy()
+            if !restartCoreIfRunning && coreManager.isRunning {
+                await applySystemProxy()
+            } else {
+                await reloadCoreAndProxy()
+            }
         } else {
             coreManager.stop()
             isCoreRunning = false
@@ -263,9 +275,10 @@ public final class AppController {
                 let path = settings.customConfigPaths[settings.selectedCustomConfigIndex]
                 let data = (try? Data(contentsOf: URL(fileURLWithPath: path))) ?? Data()
                 currentConfigJSONStorage.withLock { $0 = data }
-                try coreManager.start(configJSON: data, customConfigPath: path) { [weak self] code in
+                let errorLogURL = logDirectoryURL.appendingPathComponent("error.log")
+                try coreManager.start(configJSON: data, customConfigPath: path, errorLogURL: errorLogURL) { [weak self] code, detail in
                     Task { @MainActor in
-                        self?.handleCoreUnexpectedExit(code)
+                        self?.handleCoreUnexpectedExit(code, detail: detail)
                     }
                 }
             } else {
@@ -276,9 +289,10 @@ public final class AppController {
                     prettyPrinted: true
                 )
                 currentConfigJSONStorage.withLock { $0 = configData }
-                try coreManager.start(configJSON: configData) { [weak self] code in
+                let errorLogURL = logDirectoryURL.appendingPathComponent("error.log")
+                try coreManager.start(configJSON: configData, errorLogURL: errorLogURL) { [weak self] code, detail in
                     Task { @MainActor in
-                        self?.handleCoreUnexpectedExit(code)
+                        self?.handleCoreUnexpectedExit(code, detail: detail)
                     }
                 }
             }
@@ -304,9 +318,8 @@ public final class AppController {
                 break
             case .pac:
                 let port = activeHTTPServerPort ?? settings.pacServerPort
-                let pacURL = "http://127.0.0.1:\(port)/proxy.pac"
-                // Toggle off briefly so macOS reloads PAC content cleanly
-                try await proxyManager.turnOff()
+                let stamp = Int(Date().timeIntervalSince1970)
+                let pacURL = "http://127.0.0.1:\(port)/proxy.pac?t=\(stamp)"
                 try await proxyManager.setAutoPAC(url: pacURL)
             case .global:
                 let (socksPort, httpPort) = resolveActiveProxyPorts()
@@ -575,9 +588,13 @@ public final class AppController {
         return (settings.localSocksPort, settings.localHttpPort)
     }
 
-    private func handleCoreUnexpectedExit(_ code: Int32) {
+    private func handleCoreUnexpectedExit(_ code: Int32, detail: String) {
         isCoreRunning = false
-        lastError = "v2ray-core exited unexpectedly (code \(code)). Check error.log for details."
+        if detail.isEmpty {
+            lastError = "v2ray-core exited unexpectedly (code \(code)). Check error.log for details."
+        } else {
+            lastError = "v2ray-core exited (code \(code)): \(detail)"
+        }
         statusMessage = "Core exited (\(code))"
     }
 

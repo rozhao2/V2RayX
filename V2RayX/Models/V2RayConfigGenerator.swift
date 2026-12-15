@@ -347,7 +347,7 @@ public struct V2RayConfigGenerator: Sendable {
             streamSettings["httpSettings"] = httpDict
         case .kcp:
             let k = profile.kcpSettings
-            streamSettings["kcpSettings"] = [
+            var kcpDict: [String: Any] = [
                 "mtu": k.mtu,
                 "tti": k.tti,
                 "uplinkCapacity": k.uplinkCapacity,
@@ -356,7 +356,11 @@ public struct V2RayConfigGenerator: Sendable {
                 "readBufferSize": k.readBufferSize,
                 "writeBufferSize": k.writeBufferSize,
                 "header": ["type": k.headerType]
-            ] as [String: Any]
+            ]
+            if !k.seed.isEmpty {
+                kcpDict["seed"] = k.seed
+            }
+            streamSettings["kcpSettings"] = kcpDict
         case .quic:
             let q = profile.quicSettings
             streamSettings["quicSettings"] = [

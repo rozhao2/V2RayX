@@ -86,6 +86,7 @@ struct ServerEditorView: View {
                                 Text(t).tag(t)
                             }
                         }
+                        TextField("Seed (optional)", text: $profile.kcpSettings.seed)
                     case .quic:
                         Picker("QUIC Security", selection: $profile.quicSettings.security) {
                             ForEach(QUICSettings.securityTypes, id: \.self) { s in

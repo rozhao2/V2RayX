@@ -1,28 +1,14 @@
 var V2Ray = "SOCKS5 127.0.0.1:1081; SOCKS 127.0.0.1:1081; DIRECT;";
 
 var domains = [
-	"vpngate.net",
-	"greatfire.org",
 	"tox.im",
 	"proxifier.com",
 	"dnscrypt.org",
-	"atgfw.org",
-	"chinagfw.org",
 	"whatismyip.com",
-	"goagentplus.com",
-	"shadowsocks.org",
-	"falcop.com",
-	"getlantern.org",
-	"furbo.org",
-	"goagentx.com",
 	"github.com",
 	"sourceforge.net",
-	"torproject.org",
-	"hideme.io",
 	"mozilla.org",
-	"shadowx.work",
 	"v2ray.com",
-	"astrill.com",
 
 	//Design
 	"deviantart.com",
@@ -55,8 +41,6 @@ var domains = [
 	"medium.com",
 
 	//GeneralNews
-	"rfi.my",
-	"rfi.fr",
 	"washingtonpost.com",
 	"tmagazine.com",
 	"nytimes.com",
